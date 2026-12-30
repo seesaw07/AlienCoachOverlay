@@ -23,6 +23,7 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 
 class ScreenCaptureService : Service() {
 
@@ -31,8 +32,18 @@ class ScreenCaptureService : Service() {
     private var imageReader: ImageReader? = null
     private val workerThread = HandlerThread("AlienCapture").apply { start() }
     private val workerHandler = Handler(workerThread.looper)
+    private val captureBusy = AtomicBoolean(false)
     private val recognizer by lazy {
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }
+
+    private val projectionCallback = object : MediaProjection.Callback() {
+        override fun onStop() {
+            workerHandler.post {
+                tearDownProjection()
+                broadcastStatus("Capture stopped by Android. Tap SCAN to re-arm.", "PROJECTION_STOPPED", silent = true)
+            }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -45,6 +56,7 @@ class ScreenCaptureService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_INIT_PROJECTION -> {
+                consentInFlight.set(false)
                 val code = intent.getIntExtra(EXTRA_RESULT_CODE, -1)
                 val moduleIdx = intent.getIntExtra(EXTRA_MODULE_IDX, 0)
                 val data: Intent? = if (Build.VERSION.SDK_INT >= 33) {
@@ -55,10 +67,12 @@ class ScreenCaptureService : Service() {
                 }
                 if (code != -1 && data != null) {
                     val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                    projection?.stop()
-                    projection = mgr.getMediaProjection(code, data)
+                    tearDownProjection()
+                    val mp = mgr.getMediaProjection(code, data)
+                    projection = mp
+                    mp?.registerCallback(projectionCallback, workerHandler)
                     setupReader()
-                    captureFrame(moduleIdx)
+                    workerHandler.postDelayed({ captureFrame(moduleIdx) }, 450L)
                 }
             }
             ACTION_CAPTURE_NOW -> captureFrame(intent.getIntExtra(EXTRA_MODULE_IDX, 0))
@@ -71,7 +85,9 @@ class ScreenCaptureService : Service() {
         val w = dm.widthPixels
         val h = dm.heightPixels
         virtualDisplay?.release()
+        virtualDisplay = null
         imageReader?.close()
+        imageReader = null
 
         imageReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
         virtualDisplay = projection?.createVirtualDisplay(
@@ -86,21 +102,39 @@ class ScreenCaptureService : Service() {
         )
     }
 
+    private fun tearDownProjection() {
+        virtualDisplay?.release()
+        virtualDisplay = null
+        imageReader?.close()
+        imageReader = null
+        projection?.unregisterCallback(projectionCallback)
+        projection?.stop()
+        projection = null
+        captureBusy.set(false)
+    }
+
     private fun captureFrame(moduleIdx: Int) {
+        if (consentInFlight.get()) return
+
         val reader = imageReader
         if (projection == null || reader == null) {
-            broadcastStatus("Grant screen capture once, then tap SCAN again.", "NO_PROJECTION")
-            val consent = Intent(this, CaptureConsentActivity::class.java)
-                .putExtra(EXTRA_MODULE_IDX, moduleIdx)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(consent)
+            if (consentInFlight.compareAndSet(false, true)) {
+                broadcastStatus("Approve screen capture once in the dialog.", "CONSENT_PROMPT", silent = true)
+                val consent = Intent(this, CaptureConsentActivity::class.java)
+                    .putExtra(EXTRA_MODULE_IDX, moduleIdx)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                startActivity(consent)
+            }
             return
         }
+
+        if (!captureBusy.compareAndSet(false, true)) return
 
         workerHandler.postDelayed({
             val img = reader.acquireLatestImage()
             if (img == null) {
-                broadcastStatus("No fresh frame yet — wait 1s and tap SCAN.", "NO_FRAME")
+                captureBusy.set(false)
+                broadcastStatus("Waiting for frame... keep board visible.", "NO_FRAME", silent = true)
                 return@postDelayed
             }
             try {
@@ -119,40 +153,51 @@ class ScreenCaptureService : Service() {
                 cropped.recycle()
 
                 runOcr(outFile, moduleIdx)
+            } catch (_: Throwable) {
+                captureBusy.set(false)
+                broadcastStatus("Capture read failed.", "CAPTURE_ERR", silent = true)
             } finally {
                 img.close()
             }
-        }, 160)
+        }, 250L)
     }
 
     private fun runOcr(file: File, moduleIdx: Int) {
         val bmp = BitmapFactory.decodeFile(file.absolutePath)
         if (bmp == null) {
-            broadcastStatus("Capture decode failed.", "DECODE_ERR")
+            captureBusy.set(false)
+            broadcastStatus("Capture decode failed.", "DECODE_ERR", silent = true)
             return
         }
         val image = InputImage.fromBitmap(bmp, 0)
         recognizer.process(image)
             .addOnSuccessListener { visionText ->
                 val raw = visionText.text
+                val lower = raw.lowercase()
+                if (lower.contains("start recording or casting") || lower.contains("passwords, payment details")) {
+                    broadcastStatus("Capture dialog detected — switch to your chess app.", "DIALOG_FRAME", silent = true)
+                    return@addOnSuccessListener
+                }
                 val msg = AlienTechCoach.coachFromScreenText(raw, moduleIdx)
                 val key = AlienTechCoach.fingerprintMoves(raw).ifEmpty { "EMPTY_${raw.hashCode()}" }
-                broadcastStatus(msg, key)
+                broadcastStatus(msg, key, silent = false)
             }
             .addOnFailureListener { err ->
                 val fallback = AlienTechCoach.lessonForIndex(moduleIdx)
-                broadcastStatus("OCR error: ${err.message ?: "failed"}\nAlien coach: $fallback", "ERR_$moduleIdx")
+                broadcastStatus("OCR error: ${err.message ?: "failed"}\nAlien coach: $fallback", "ERR_$moduleIdx", silent = true)
             }
             .addOnCompleteListener {
                 bmp.recycle()
+                captureBusy.set(false)
             }
     }
 
-    private fun broadcastStatus(msg: String, moveKey: String) {
+    private fun broadcastStatus(msg: String, moveKey: String, silent: Boolean) {
         val i = Intent(ACTION_SCAN_RESULT).apply {
             setPackage(packageName)
             putExtra(EXTRA_STATUS, msg)
             putExtra(EXTRA_MOVE_KEY, moveKey)
+            putExtra(EXTRA_SILENT, silent)
         }
         sendBroadcast(i)
     }
@@ -165,16 +210,15 @@ class ScreenCaptureService : Service() {
         }
         return NotificationCompat.Builder(this, id)
             .setContentTitle("Alien Coach Ready")
-            .setContentText("Tap SCAN to read screen & teach")
+            .setContentText("Session stays armed across scans")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setOngoing(true)
             .build()
     }
 
     override fun onDestroy() {
-        virtualDisplay?.release()
-        imageReader?.close()
-        projection?.stop()
+        consentInFlight.set(false)
+        tearDownProjection()
         recognizer.close()
         workerThread.quitSafely()
         super.onDestroy()
@@ -189,5 +233,12 @@ class ScreenCaptureService : Service() {
         const val EXTRA_STATUS = "status"
         const val EXTRA_MOVE_KEY = "move_key"
         const val EXTRA_MODULE_IDX = "module_idx"
+        const val EXTRA_SILENT = "silent"
+
+        private val consentInFlight = AtomicBoolean(false)
+
+        fun setConsentInFlight(value: Boolean) {
+            consentInFlight.set(value)
+        }
     }
 }
