@@ -1,5 +1,6 @@
 package com.oruc.aliencoach
 
+import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -42,8 +43,9 @@ class ScreenCaptureService : Service() {
             workerHandler.post {
                 tearDownProjection()
                 broadcastStatus(
-                    "Capture stopped by Android — AUTO stays ON with CLIP. Tap SCAN to re-arm.",
+                    "PROJECTION_STOPPED: Funtouch stopped capture — AUTO uses CLIP. Tap SCAN to retry.",
                     "PROJECTION_STOPPED",
+                    reason = "PROJECTION_STOPPED",
                     armed = false,
                     silent = true
                 )
@@ -70,9 +72,17 @@ class ScreenCaptureService : Service() {
                     @Suppress("DEPRECATION")
                     intent.getParcelableExtra(EXTRA_DATA)
                 }
-                if (code != -1 && data != null) {
-                    workerHandler.post { armProjection(code, data, moduleIdx) }
+                if (code != Activity.RESULT_OK || data == null) {
+                    broadcastStatus(
+                        "MP_BAD_RESULT: code=$code dataNull=${data == null}",
+                        "MP_BAD_RESULT",
+                        reason = "MP_BAD_RESULT",
+                        armed = false,
+                        silent = true
+                    )
+                    return START_STICKY
                 }
+                armProjection(code, data, moduleIdx)
             }
             ACTION_CAPTURE_NOW -> captureFrame(
                 moduleIdx = intent.getIntExtra(EXTRA_MODULE_IDX, 0),
@@ -90,15 +100,54 @@ class ScreenCaptureService : Service() {
         val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         tearDownProjection()
         clearStaleScan()
-        val mp = mgr.getMediaProjection(code, data)
-        projection = mp
-        if (mp == null) {
-            broadcastStatus("MediaProjection null — ROM rejected token.", "MP_NULL", armed = false, silent = true)
+
+        val mp = try {
+            mgr.getMediaProjection(code, data)
+        } catch (se: SecurityException) {
+            broadcastStatus(
+                "MP_SEC: ${se.message ?: "projection denied"}",
+                "MP_SEC",
+                reason = "MP_SEC",
+                armed = false,
+                silent = true
+            )
             return
         }
+
+        projection = mp
+        if (mp == null) {
+            broadcastStatus(
+                "MP_NULL: Funtouch returned null projection",
+                "MP_NULL",
+                reason = "MP_NULL",
+                armed = false,
+                silent = true
+            )
+            return
+        }
+
         mp.registerCallback(projectionCallback, workerHandler)
-        setupReader()
-        broadcastStatus("Capture ARMED — reading Chess.com board.", "MP_ARMED", armed = true, silent = true)
+        try {
+            setupReader()
+        } catch (t: Throwable) {
+            tearDownProjection()
+            broadcastStatus(
+                "VD_ERR: ${t.message ?: "virtual display failed"}",
+                "VD_ERR",
+                reason = "VD_ERR",
+                armed = false,
+                silent = true
+            )
+            return
+        }
+
+        broadcastStatus(
+            "Capture ARMED — reading Chess.com board.",
+            "MP_ARMED",
+            reason = "MP_ARMED",
+            armed = true,
+            silent = true
+        )
         workerHandler.postDelayed({ captureFrame(moduleIdx, allowConsent = false) }, 650L)
     }
 
@@ -149,18 +198,29 @@ class ScreenCaptureService : Service() {
         if (projection == null || reader == null) {
             if (!allowConsent) {
                 broadcastStatus(
-                    "Capture un-armed — tap SCAN once to arm (AUTO stays ON with CLIP).",
+                    "NO_TOKEN: tap SCAN once to arm (AUTO stays ON with CLIP).",
                     "UNARMED",
+                    reason = "NO_TOKEN",
                     armed = false,
                     silent = true
                 )
                 return
             }
             if (consentInFlight.compareAndSet(false, true)) {
-                broadcastStatus("Approve screen capture once in the dialog.", "CONSENT_PROMPT", armed = false, silent = true)
+                broadcastStatus(
+                    "CONSENT_PROMPT: approve screen capture once.",
+                    "CONSENT_PROMPT",
+                    reason = "CONSENT_PROMPT",
+                    armed = false,
+                    silent = true
+                )
                 val consent = Intent(this, CaptureConsentActivity::class.java)
                     .putExtra(EXTRA_MODULE_IDX, moduleIdx)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_HISTORY)
+                    .addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_NO_HISTORY
+                    )
                 startActivity(consent)
             }
             return
@@ -172,7 +232,13 @@ class ScreenCaptureService : Service() {
             val img = reader.acquireLatestImage()
             if (img == null) {
                 captureBusy.set(false)
-                broadcastStatus("Waiting for frame... keep board visible.", "NO_FRAME", armed = true, silent = true)
+                broadcastStatus(
+                    "Waiting for frame... keep board visible.",
+                    "NO_FRAME",
+                    reason = "NO_FRAME",
+                    armed = true,
+                    silent = true
+                )
                 return@postDelayed
             }
             try {
@@ -194,7 +260,13 @@ class ScreenCaptureService : Service() {
                 runOcr(outFile, moduleIdx)
             } catch (_: Throwable) {
                 captureBusy.set(false)
-                broadcastStatus("Capture read failed.", "CAPTURE_ERR", armed = projection != null, silent = true)
+                broadcastStatus(
+                    "CAPTURE_ERR: frame read failed.",
+                    "CAPTURE_ERR",
+                    reason = "CAPTURE_ERR",
+                    armed = projection != null,
+                    silent = true
+                )
             } finally {
                 img.close()
             }
@@ -205,7 +277,13 @@ class ScreenCaptureService : Service() {
         val bmp = BitmapFactory.decodeFile(file.absolutePath)
         if (bmp == null) {
             captureBusy.set(false)
-            broadcastStatus("Capture decode failed.", "DECODE_ERR", armed = true, silent = true)
+            broadcastStatus(
+                "DECODE_ERR: capture decode failed.",
+                "DECODE_ERR",
+                reason = "DECODE_ERR",
+                armed = true,
+                silent = true
+            )
             return
         }
         val image = InputImage.fromBitmap(bmp, 0)
@@ -214,16 +292,28 @@ class ScreenCaptureService : Service() {
                 val raw = visionText.text
                 val lower = raw.lowercase()
                 if (lower.contains("start recording or casting") || lower.contains("passwords, payment details")) {
-                    broadcastStatus("Capture dialog detected — switch to your chess app.", "DIALOG_FRAME", armed = true, silent = true)
+                    broadcastStatus(
+                        "DIALOG_FRAME: switch to your chess app.",
+                        "DIALOG_FRAME",
+                        reason = "DIALOG_FRAME",
+                        armed = true,
+                        silent = true
+                    )
                     return@addOnSuccessListener
                 }
                 val msg = AlienTechCoach.coachFromScreenText(raw, moduleIdx)
                 val key = AlienTechCoach.fingerprintMoves(raw)
-                broadcastStatus(msg, key, armed = true, silent = false)
+                broadcastStatus(msg, key, reason = "OK", armed = true, silent = false)
             }
             .addOnFailureListener { err ->
                 val fallback = AlienMagnusEngine.analyzeMoves(emptyList(), moduleIdx).spokenLine
-                broadcastStatus("OCR fallback: ${err.message ?: "offline"} — $fallback", "ERR_$moduleIdx", armed = true, silent = true)
+                broadcastStatus(
+                    "OCR_ERR: ${err.message ?: "offline"} — $fallback",
+                    "ERR_$moduleIdx",
+                    reason = "OCR_ERR",
+                    armed = true,
+                    silent = true
+                )
             }
             .addOnCompleteListener {
                 bmp.recycle()
@@ -231,11 +321,18 @@ class ScreenCaptureService : Service() {
             }
     }
 
-    private fun broadcastStatus(msg: String, moveKey: String, armed: Boolean, silent: Boolean) {
+    private fun broadcastStatus(
+        msg: String,
+        moveKey: String,
+        reason: String,
+        armed: Boolean,
+        silent: Boolean
+    ) {
         val i = Intent(ACTION_SCAN_RESULT).apply {
             setPackage(packageName)
             putExtra(EXTRA_STATUS, msg)
             putExtra(EXTRA_MOVE_KEY, moveKey)
+            putExtra(EXTRA_REASON, reason)
             putExtra(EXTRA_ARMED, armed)
             putExtra(EXTRA_SILENT, silent)
         }
@@ -272,6 +369,7 @@ class ScreenCaptureService : Service() {
         const val EXTRA_DATA = "data"
         const val EXTRA_STATUS = "status"
         const val EXTRA_MOVE_KEY = "move_key"
+        const val EXTRA_REASON = "reason"
         const val EXTRA_MODULE_IDX = "module_idx"
         const val EXTRA_ALLOW_CONSENT = "allow_consent"
         const val EXTRA_ARMED = "armed"
