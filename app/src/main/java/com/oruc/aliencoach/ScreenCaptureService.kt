@@ -300,6 +300,7 @@ class ScreenCaptureService : Service() {
         const val ACTION_SCAN_RESULT = "com.oruc.aliencoach.SCAN_RESULT"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_DATA = "data"
+        const val EXTRA_SILENT = "silent"
         const val EXTRA_STATUS = "status"
         const val EXTRA_MOVE_KEY = "move_key"
         const val EXTRA_ARMED = "armed"
