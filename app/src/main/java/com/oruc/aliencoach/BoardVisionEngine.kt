@@ -185,7 +185,7 @@ object BoardVisionEngine {
                         sb.append(empty)
                         empty = 0
                     }
-                    sb.append(pred.fenChar(pred.isWhite))
+                    sb.append(pred.kind.fenChar(pred.isWhite))
                 }
             }
             if (empty > 0) sb.append(empty)
