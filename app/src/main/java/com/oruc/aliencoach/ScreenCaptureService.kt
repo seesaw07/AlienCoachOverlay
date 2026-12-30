@@ -41,7 +41,12 @@ class ScreenCaptureService : Service() {
         override fun onStop() {
             workerHandler.post {
                 tearDownProjection()
-                broadcastStatus("Capture stopped by Android. Tap SCAN to re-arm.", "PROJECTION_STOPPED", silent = true)
+                broadcastStatus(
+                    "Capture stopped by Android — AUTO stays ON with CLIP. Tap SCAN to re-arm.",
+                    "PROJECTION_STOPPED",
+                    armed = false,
+                    silent = true
+                )
             }
         }
     }
@@ -72,10 +77,13 @@ class ScreenCaptureService : Service() {
                     projection = mp
                     mp?.registerCallback(projectionCallback, workerHandler)
                     setupReader()
-                    workerHandler.postDelayed({ captureFrame(moduleIdx) }, 450L)
+                    workerHandler.postDelayed({ captureFrame(moduleIdx, allowConsent = false) }, 600L)
                 }
             }
-            ACTION_CAPTURE_NOW -> captureFrame(intent.getIntExtra(EXTRA_MODULE_IDX, 0))
+            ACTION_CAPTURE_NOW -> captureFrame(
+                moduleIdx = intent.getIntExtra(EXTRA_MODULE_IDX, 0),
+                allowConsent = intent.getBooleanExtra(EXTRA_ALLOW_CONSENT, false)
+            )
         }
         return START_STICKY
     }
@@ -113,16 +121,25 @@ class ScreenCaptureService : Service() {
         captureBusy.set(false)
     }
 
-    private fun captureFrame(moduleIdx: Int) {
+    private fun captureFrame(moduleIdx: Int, allowConsent: Boolean) {
         if (consentInFlight.get()) return
 
         val reader = imageReader
         if (projection == null || reader == null) {
+            if (!allowConsent) {
+                broadcastStatus(
+                    "Capture un-armed — tap SCAN once to arm (AUTO keeps running).",
+                    "UNARMED",
+                    armed = false,
+                    silent = true
+                )
+                return
+            }
             if (consentInFlight.compareAndSet(false, true)) {
-                broadcastStatus("Approve screen capture once in the dialog.", "CONSENT_PROMPT", silent = true)
+                broadcastStatus("Approve screen capture once in the dialog.", "CONSENT_PROMPT", armed = false, silent = true)
                 val consent = Intent(this, CaptureConsentActivity::class.java)
                     .putExtra(EXTRA_MODULE_IDX, moduleIdx)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NO_HISTORY)
                 startActivity(consent)
             }
             return
@@ -134,7 +151,7 @@ class ScreenCaptureService : Service() {
             val img = reader.acquireLatestImage()
             if (img == null) {
                 captureBusy.set(false)
-                broadcastStatus("Waiting for frame... keep board visible.", "NO_FRAME", silent = true)
+                broadcastStatus("Waiting for frame... keep board visible.", "NO_FRAME", armed = true, silent = true)
                 return@postDelayed
             }
             try {
@@ -155,7 +172,7 @@ class ScreenCaptureService : Service() {
                 runOcr(outFile, moduleIdx)
             } catch (_: Throwable) {
                 captureBusy.set(false)
-                broadcastStatus("Capture read failed.", "CAPTURE_ERR", silent = true)
+                broadcastStatus("Capture read failed.", "CAPTURE_ERR", armed = projection != null, silent = true)
             } finally {
                 img.close()
             }
@@ -166,7 +183,7 @@ class ScreenCaptureService : Service() {
         val bmp = BitmapFactory.decodeFile(file.absolutePath)
         if (bmp == null) {
             captureBusy.set(false)
-            broadcastStatus("Capture decode failed.", "DECODE_ERR", silent = true)
+            broadcastStatus("Capture decode failed.", "DECODE_ERR", armed = true, silent = true)
             return
         }
         val image = InputImage.fromBitmap(bmp, 0)
@@ -175,16 +192,16 @@ class ScreenCaptureService : Service() {
                 val raw = visionText.text
                 val lower = raw.lowercase()
                 if (lower.contains("start recording or casting") || lower.contains("passwords, payment details")) {
-                    broadcastStatus("Capture dialog detected — switch to your chess app.", "DIALOG_FRAME", silent = true)
+                    broadcastStatus("Capture dialog detected — switch to your chess app.", "DIALOG_FRAME", armed = true, silent = true)
                     return@addOnSuccessListener
                 }
                 val msg = AlienTechCoach.coachFromScreenText(raw, moduleIdx)
                 val key = AlienTechCoach.fingerprintMoves(raw).ifEmpty { "EMPTY_${raw.hashCode()}" }
-                broadcastStatus(msg, key, silent = false)
+                broadcastStatus(msg, key, armed = true, silent = false)
             }
             .addOnFailureListener { err ->
                 val fallback = AlienTechCoach.lessonForIndex(moduleIdx)
-                broadcastStatus("OCR error: ${err.message ?: "failed"}\nAlien coach: $fallback", "ERR_$moduleIdx", silent = true)
+                broadcastStatus("OCR error: ${err.message ?: "failed"}\nAlien coach: $fallback", "ERR_$moduleIdx", armed = true, silent = true)
             }
             .addOnCompleteListener {
                 bmp.recycle()
@@ -192,11 +209,12 @@ class ScreenCaptureService : Service() {
             }
     }
 
-    private fun broadcastStatus(msg: String, moveKey: String, silent: Boolean) {
+    private fun broadcastStatus(msg: String, moveKey: String, armed: Boolean, silent: Boolean) {
         val i = Intent(ACTION_SCAN_RESULT).apply {
             setPackage(packageName)
             putExtra(EXTRA_STATUS, msg)
             putExtra(EXTRA_MOVE_KEY, moveKey)
+            putExtra(EXTRA_ARMED, armed)
             putExtra(EXTRA_SILENT, silent)
         }
         sendBroadcast(i)
@@ -233,6 +251,8 @@ class ScreenCaptureService : Service() {
         const val EXTRA_STATUS = "status"
         const val EXTRA_MOVE_KEY = "move_key"
         const val EXTRA_MODULE_IDX = "module_idx"
+        const val EXTRA_ALLOW_CONSENT = "allow_consent"
+        const val EXTRA_ARMED = "armed"
         const val EXTRA_SILENT = "silent"
 
         private val consentInFlight = AtomicBoolean(false)
