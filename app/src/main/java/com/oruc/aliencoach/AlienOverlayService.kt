@@ -67,7 +67,9 @@ class AlienOverlayService : Service() {
             val silent = intent.getBooleanExtra(ScreenCaptureService.EXTRA_SILENT, false)
             mainHandler.post {
                 captureArmed = armed
-                coachOutput.text = if (autoEnabled && !captureArmed) "$msg\nAUTO: ON (offline CLIP)" else msg
+                val armTag = if (armed) "ARMED" else "UNARMED"
+                val suffix = if (autoEnabled && !captureArmed) "\nAUTO: ON (offline CLIP)" else ""
+                coachOutput.text = "[$armTag] $msg$suffix"
                 if (voiceEnabled && ttsReady && !silent && key != lastSpokenKey) {
                     lastSpokenKey = key
                     val spoken = msg.substringAfter("Alien coach:", msg).trim()
@@ -173,7 +175,7 @@ class AlienOverlayService : Service() {
             setTextColor(Color.WHITE)
             textSize = 13f
             setPadding(0, 0, 0, 12)
-            text = "Free offline Alien Coach ready. Tap SCAN to arm or CLIP for moves."
+            text = "[UNARMED] Free offline Alien Coach ready. Tap SCAN to arm or CLIP for moves."
         }
 
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -229,7 +231,8 @@ class AlienOverlayService : Service() {
         if (silentIfUnchanged && raw.isBlank()) return
         val msg = AlienTechCoach.coachFromScreenText(raw, 0)
         val key = "CLIP_${AlienTechCoach.fingerprintMoves(raw)}"
-        coachOutput.text = msg
+        val armTag = if (captureArmed) "ARMED" else "UNARMED"
+        coachOutput.text = "[$armTag] $msg"
         if (voiceEnabled && ttsReady && (!silentIfUnchanged || key != lastSpokenKey)) {
             lastSpokenKey = key
             val spoken = msg.substringAfter("Alien coach:", msg).trim()
@@ -248,7 +251,8 @@ class AlienOverlayService : Service() {
             panelView.visibility = View.GONE
             mainHandler.postDelayed({ if (expanded) panelView.visibility = View.VISIBLE }, 550L)
         }
-        coachOutput.text = if (allowConsent) "Arming board scan..." else "Scanning board..."
+        val armTag = if (captureArmed) "ARMED" else "UNARMED"
+        coachOutput.text = if (allowConsent) "[$armTag] Arming board scan..." else "[$armTag] Scanning board..."
         val intent = Intent(this, ScreenCaptureService::class.java).apply {
             action = ScreenCaptureService.ACTION_CAPTURE_NOW
             putExtra(ScreenCaptureService.EXTRA_MODULE_IDX, 0)
