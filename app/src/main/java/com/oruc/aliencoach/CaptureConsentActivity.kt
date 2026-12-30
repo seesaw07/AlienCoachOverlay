@@ -45,8 +45,9 @@ class CaptureConsentActivity : Activity() {
             } else {
                 val cancelIntent = Intent(ScreenCaptureService.ACTION_SCAN_RESULT).apply {
                     setPackage(packageName)
-                    putExtra(ScreenCaptureService.EXTRA_STATUS, "Capture not armed — AUTO using CLIP/lessons. Tap SCAN to arm.")
+                    putExtra(ScreenCaptureService.EXTRA_STATUS, "Capture un-armed — AUTO uses CLIP offline. Tap SCAN to arm.")
                     putExtra(ScreenCaptureService.EXTRA_MOVE_KEY, "CONSENT_CANCELED")
+                    putExtra(ScreenCaptureService.EXTRA_ARMED, false)
                     putExtra(ScreenCaptureService.EXTRA_SILENT, true)
                 }
                 sendBroadcast(cancelIntent)
