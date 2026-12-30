@@ -15,33 +15,19 @@ object AlienTechCoach {
 
     fun coachFromScreenText(rawOcr: String, moduleIndex: Int): String {
         val tokens = extractMoveTokens(rawOcr)
-        val lastMove = tokens.lastOrNull().orEmpty()
-        val advice = when {
-            lastMove.endsWith("#") -> "Game over — you trapped their king. Clean finish."
-            lastMove.endsWith("+") -> "You're pressuring their king. Next, look for a free piece or a fork."
-            lastMove.contains("x") && (lastMove.startsWith("Q") || lastMove.startsWith("R")) ->
-                "Heavy capture landed. Check if your own piece is now hanging before celebrating."
-            lastMove.startsWith("Q") && !lastMove.contains("x") ->
-                "Big piece brought out early. Push a pawn or knight at it to chase it back and gain free time."
-            lastMove == "O-O" || lastMove == "O-O-O" ->
-                "King is tucked safe. Now bring your remaining pieces into the middle."
-            tokens.isEmpty() ->
-                "No move text in frame. Copy FEN/PGN to clipboard or ${lessonForIndex(moduleIndex).replaceFirstChar { it.lowercase() }}"
-            tokens.size <= 4 ->
-                "Opening phase: ${lessonForIndex(0)}"
-            else ->
-                lessonForIndex(moduleIndex)
-        }
+        val report = AlienMagnusEngine.analyzeMoves(tokens, moduleIndex)
         val seen = if (tokens.isEmpty()) {
             "Board watch (OCR empty)"
         } else {
-            "Last moves: ${tokens.takeLast(3).joinToString(", ")}"
+            "Last moves: ${tokens.takeLast(3).joinToString(", ")} [${report.phase}]"
         }
-        return "$seen\nAlien coach: $advice"
+        return "$seen\nAlien coach: ${report.headline} — ${report.detail}"
     }
 
-    fun fingerprintMoves(rawOcr: String): String =
-        extractMoveTokens(rawOcr).takeLast(6).joinToString("|")
+    fun fingerprintMoves(rawOcr: String): String {
+        val tokens = extractMoveTokens(rawOcr)
+        return AlienMagnusEngine.analyzeMoves(tokens, 0).fingerprint
+    }
 
     fun extractMoveTokens(raw: String): List<String> {
         val normalized = raw
