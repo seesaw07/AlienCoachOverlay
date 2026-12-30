@@ -28,7 +28,7 @@
             android:exported="false"
             android:launchMode="singleTask"
             android:noHistory="true"
-            android:theme="@style/Theme.AppCompat.Translucent.NoTitleBar" />
+            android:theme="@style/Theme.AlienCoach.Translucent" />
 
         <service
             android:name=".AlienOverlayService"
