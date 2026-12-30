@@ -42,6 +42,7 @@ class AlienOverlayService : Service() {
     private var moduleIndex = 0
     private var expanded = false
     private var autoScanEnabled = false
+    private var captureArmed = false
     private var voiceEnabled = true
     private var ttsReady = false
     private var lastSpokenKey = ""
@@ -51,7 +52,11 @@ class AlienOverlayService : Service() {
     private val autoScanRunnable = object : Runnable {
         override fun run() {
             if (!autoScanEnabled) return
-            triggerScan()
+            if (captureArmed) {
+                triggerScan(allowConsent = false)
+            } else {
+                coachFromClipboard(silentIfUnchanged = true)
+            }
             mainHandler.postDelayed(this, 3000L)
         }
     }
@@ -60,11 +65,14 @@ class AlienOverlayService : Service() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val msg = intent?.getStringExtra(ScreenCaptureService.EXTRA_STATUS) ?: return
             val key = intent.getStringExtra(ScreenCaptureService.EXTRA_MOVE_KEY) ?: msg
+            val armed = intent?.getBooleanExtra(ScreenCaptureService.EXTRA_ARMED, captureArmed) ?: captureArmed
             val silent = intent?.getBooleanExtra(ScreenCaptureService.EXTRA_SILENT, false) ?: false
             mainHandler.post {
-                graderOutput.text = msg
-                if (key == "CONSENT_PROMPT" || key == "DIALOG_FRAME") {
-                    pauseAutoForConsent()
+                captureArmed = armed
+                graderOutput.text = if (autoScanEnabled && !captureArmed) {
+                    "$msg\nAUTO: ON (CLIP/lesson fallback active)"
+                } else {
+                    msg
                 }
                 if (voiceEnabled && ttsReady && !silent && key != lastSpokenKey) {
                     lastSpokenKey = key
@@ -85,13 +93,6 @@ class AlienOverlayService : Service() {
         initTts()
         registerScanReceiver()
         buildOverlayUi()
-    }
-
-    private fun pauseAutoForConsent() {
-        if (!autoScanEnabled) return
-        autoScanEnabled = false
-        mainHandler.removeCallbacks(autoScanRunnable)
-        if (::btnAuto.isInitialized) btnAuto.text = "AUTO: OFF"
     }
 
     private fun initTts() {
@@ -237,7 +238,7 @@ class AlienOverlayService : Service() {
         val btnScan = Button(this).apply {
             text = "SCAN"
             textSize = 11f
-            setOnClickListener { triggerScan() }
+            setOnClickListener { triggerScan(allowConsent = true) }
         }
 
         btnAuto = Button(this).apply {
@@ -264,13 +265,16 @@ class AlienOverlayService : Service() {
         val btnClip = Button(this).apply {
             text = "CLIP"
             textSize = 11f
-            setOnClickListener { coachFromClipboard() }
+            setOnClickListener { coachFromClipboard(silentIfUnchanged = false) }
         }
 
         val btnStop = Button(this).apply {
             text = "Stop"
             textSize = 11f
             setOnClickListener {
+                autoScanEnabled = false
+                captureArmed = false
+                mainHandler.removeCallbacks(autoScanRunnable)
                 stopService(Intent(this@AlienOverlayService, ScreenCaptureService::class.java))
                 stopSelf()
             }
@@ -301,13 +305,13 @@ class AlienOverlayService : Service() {
         windowManager.addView(panelView, panelParams)
     }
 
-    private fun coachFromClipboard() {
+    private fun coachFromClipboard(silentIfUnchanged: Boolean) {
         val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
         val raw = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
         val msg = AlienTechCoach.coachFromScreenText(raw, moduleIndex)
         graderOutput.text = msg
         val key = "CLIP_${AlienTechCoach.fingerprintMoves(raw)}"
-        if (voiceEnabled && ttsReady && key != lastSpokenKey) {
+        if (voiceEnabled && ttsReady && key != lastSpokenKey && (!silentIfUnchanged || raw.isNotBlank())) {
             lastSpokenKey = key
             val spoken = msg.substringAfter("Alien coach:", msg).trim()
             tts?.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "alien_clip_utterance")
@@ -335,11 +339,12 @@ class AlienOverlayService : Service() {
         panelView.visibility = if (expanded) View.VISIBLE else View.GONE
     }
 
-    private fun triggerScan() {
-        graderOutput.text = "Reading screen..."
+    private fun triggerScan(allowConsent: Boolean = true) {
+        graderOutput.text = if (allowConsent) "Arming / reading screen..." else "AUTO scanning..."
         val intent = Intent(this, ScreenCaptureService::class.java).apply {
             action = ScreenCaptureService.ACTION_CAPTURE_NOW
             putExtra(ScreenCaptureService.EXTRA_MODULE_IDX, moduleIndex)
+            putExtra(ScreenCaptureService.EXTRA_ALLOW_CONSENT, allowConsent)
         }
         startForegroundService(intent)
     }
@@ -360,6 +365,7 @@ class AlienOverlayService : Service() {
 
     override fun onDestroy() {
         autoScanEnabled = false
+        captureArmed = false
         mainHandler.removeCallbacks(autoScanRunnable)
         if (receiverRegistered) {
             unregisterReceiver(scanReceiver)
