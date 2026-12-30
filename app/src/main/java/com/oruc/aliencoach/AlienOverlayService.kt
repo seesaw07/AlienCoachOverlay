@@ -63,13 +63,15 @@ class AlienOverlayService : Service() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val msg = intent?.getStringExtra(ScreenCaptureService.EXTRA_STATUS) ?: return
             val key = intent.getStringExtra(ScreenCaptureService.EXTRA_MOVE_KEY) ?: msg
+            val reason = intent.getStringExtra(ScreenCaptureService.EXTRA_REASON).orEmpty()
             val armed = intent.getBooleanExtra(ScreenCaptureService.EXTRA_ARMED, captureArmed)
             val silent = intent.getBooleanExtra(ScreenCaptureService.EXTRA_SILENT, false)
             mainHandler.post {
                 captureArmed = armed
                 val armTag = if (armed) "ARMED" else "UNARMED"
-                val suffix = if (autoEnabled && !captureArmed) "\nAUTO: ON (offline CLIP)" else ""
-                coachOutput.text = "[$armTag] $msg$suffix"
+                val reasonTag = if (reason.isNotBlank() && reason != "OK") "[$reason] " else ""
+                val fallbackHint = if (!armed && autoEnabled) " | AUTO using CLIP" else ""
+                coachOutput.text = "[$armTag] $reasonTag$msg$fallbackHint"
                 if (voiceEnabled && ttsReady && !silent && key != lastSpokenKey) {
                     lastSpokenKey = key
                     val spoken = msg.substringAfter("Alien coach:", msg).trim()
