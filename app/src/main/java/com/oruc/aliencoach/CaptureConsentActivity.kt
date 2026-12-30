@@ -3,6 +3,7 @@ package com.oruc.aliencoach
 import android.app.Activity
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Bundle
 
 class CaptureConsentActivity : Activity() {
@@ -11,6 +12,7 @@ class CaptureConsentActivity : Activity() {
     private var launched = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        disableTransitions()
         super.onCreate(savedInstanceState)
         moduleIdx = intent?.getIntExtra(ScreenCaptureService.EXTRA_MODULE_IDX, 0) ?: 0
         if (savedInstanceState != null) {
@@ -19,8 +21,12 @@ class CaptureConsentActivity : Activity() {
         if (!launched) {
             launched = true
             val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            val captureIntent = mgr.createScreenCaptureIntent().apply {
+                addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
+            }
             @Suppress("DEPRECATION")
-            startActivityForResult(mgr.createScreenCaptureIntent(), REQ_CAPTURE)
+            startActivityForResult(captureIntent, REQ_CAPTURE)
+            disableTransitions()
         }
     }
 
@@ -54,6 +60,17 @@ class CaptureConsentActivity : Activity() {
             }
         }
         finishAndRemoveTask()
+        disableTransitions()
+    }
+
+    private fun disableTransitions() {
+        if (Build.VERSION.SDK_INT >= 34) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0)
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
     }
 
     companion object {
