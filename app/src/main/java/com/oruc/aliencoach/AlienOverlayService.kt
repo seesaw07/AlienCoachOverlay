@@ -33,15 +33,13 @@ class AlienOverlayService : Service() {
     private lateinit var windowManager: WindowManager
     private lateinit var bubbleView: TextView
     private lateinit var panelView: LinearLayout
-    private lateinit var graderOutput: TextView
-    private lateinit var sectorLabel: TextView
+    private lateinit var coachOutput: TextView
     private lateinit var btnAuto: Button
     private lateinit var btnVoice: Button
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var moduleIndex = 0
     private var expanded = false
-    private var autoScanEnabled = false
+    private var autoEnabled = false
     private var captureArmed = false
     private var voiceEnabled = true
     private var ttsReady = false
@@ -49,15 +47,15 @@ class AlienOverlayService : Service() {
     private var receiverRegistered = false
     private var tts: TextToSpeech? = null
 
-    private val autoScanRunnable = object : Runnable {
+    private val autoRunnable = object : Runnable {
         override fun run() {
-            if (!autoScanEnabled) return
+            if (!autoEnabled) return
             if (captureArmed) {
                 triggerScan(allowConsent = false)
             } else {
                 coachFromClipboard(silentIfUnchanged = true)
             }
-            mainHandler.postDelayed(this, 3000L)
+            mainHandler.postDelayed(this, 3500L)
         }
     }
 
@@ -65,15 +63,11 @@ class AlienOverlayService : Service() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val msg = intent?.getStringExtra(ScreenCaptureService.EXTRA_STATUS) ?: return
             val key = intent.getStringExtra(ScreenCaptureService.EXTRA_MOVE_KEY) ?: msg
-            val armed = intent?.getBooleanExtra(ScreenCaptureService.EXTRA_ARMED, captureArmed) ?: captureArmed
-            val silent = intent?.getBooleanExtra(ScreenCaptureService.EXTRA_SILENT, false) ?: false
+            val armed = intent.getBooleanExtra(ScreenCaptureService.EXTRA_ARMED, captureArmed)
+            val silent = intent.getBooleanExtra(ScreenCaptureService.EXTRA_SILENT, false)
             mainHandler.post {
                 captureArmed = armed
-                graderOutput.text = if (autoScanEnabled && !captureArmed) {
-                    "$msg\nAUTO: ON (CLIP/lesson fallback active)"
-                } else {
-                    msg
-                }
+                coachOutput.text = if (autoEnabled && !captureArmed) "$msg\nAUTO: ON (offline CLIP)" else msg
                 if (voiceEnabled && ttsReady && !silent && key != lastSpokenKey) {
                     lastSpokenKey = key
                     val spoken = msg.substringAfter("Alien coach:", msg).trim()
@@ -89,10 +83,9 @@ class AlienOverlayService : Service() {
         super.onCreate()
         startForeground(1, notification())
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        moduleIndex = OverlayPrefs.loadModule(this)
         initTts()
         registerScanReceiver()
-        buildOverlayUi()
+        buildUi()
     }
 
     private fun initTts() {
@@ -100,8 +93,8 @@ class AlienOverlayService : Service() {
             ttsReady = status == TextToSpeech.SUCCESS
             if (ttsReady) {
                 tts?.language = Locale.US
-                tts?.setPitch(1.15f)
-                tts?.setSpeechRate(1.03f)
+                tts?.setPitch(1.1f)
+                tts?.setSpeechRate(1.04f)
             }
         }
     }
@@ -119,22 +112,20 @@ class AlienOverlayService : Service() {
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun buildOverlayUi() {
+    private fun buildUi() {
         val overlayType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         val pos = OverlayPrefs.loadPos(this)
-
-        val bubbleBg = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.parseColor("#101722"))
-            setStroke(4, Color.parseColor("#00F5A0"))
-        }
 
         bubbleView = TextView(this).apply {
             text = "👽"
             textSize = 24f
             gravity = Gravity.CENTER
-            background = bubbleBg
             setPadding(24, 24, 24, 24)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#101722"))
+                setStroke(4, Color.parseColor("#00F5A0"))
+            }
         }
 
         val bubbleParams = WindowManager.LayoutParams(
@@ -149,37 +140,22 @@ class AlienOverlayService : Service() {
             y = pos.second
         }
 
-        var downX = 0
-        var downY = 0
-        var startX = 0
-        var startY = 0
-        var moved = false
-
-        bubbleView.setOnTouchListener { _, event ->
-            when (event.action) {
+        var downX = 0; var downY = 0; var startX = 0; var startY = 0; var moved = false
+        bubbleView.setOnTouchListener { _, e ->
+            when (e.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    downX = event.rawX.toInt()
-                    downY = event.rawY.toInt()
-                    startX = bubbleParams.x
-                    startY = bubbleParams.y
-                    moved = false
-                    true
+                    downX = e.rawX.toInt(); downY = e.rawY.toInt()
+                    startX = bubbleParams.x; startY = bubbleParams.y; moved = false; true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = event.rawX.toInt() - downX
-                    val dy = event.rawY.toInt() - downY
+                    val dx = e.rawX.toInt() - downX; val dy = e.rawY.toInt() - downY
                     if (kotlin.math.abs(dx) > 10 || kotlin.math.abs(dy) > 10) moved = true
                     bubbleParams.x = (startX + dx).coerceAtLeast(0)
                     bubbleParams.y = (startY + dy).coerceAtLeast(0)
-                    windowManager.updateViewLayout(bubbleView, bubbleParams)
-                    true
+                    windowManager.updateViewLayout(bubbleView, bubbleParams); true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!moved) {
-                        togglePanel()
-                    } else {
-                        OverlayPrefs.savePos(this, bubbleParams.x, bubbleParams.y)
-                    }
+                    if (!moved) togglePanel() else OverlayPrefs.savePos(this, bubbleParams.x, bubbleParams.y)
                     true
                 }
                 else -> false
@@ -188,107 +164,52 @@ class AlienOverlayService : Service() {
 
         panelView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#E6101722"))
-            setPadding(24, 20, 24, 20)
+            setBackgroundColor(Color.parseColor("#EB0D131D"))
+            setPadding(24, 18, 24, 18)
             visibility = View.GONE
         }
 
-        val headerRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        sectorLabel = TextView(this).apply {
-            setTextColor(Color.parseColor("#00F5A0"))
-            textSize = 13f
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-
-        val btnPrev = Button(this).apply {
-            text = "<"
-            textSize = 12f
-            setOnClickListener { cycleSector(-1) }
-        }
-        val btnNext = Button(this).apply {
-            text = ">"
-            textSize = 12f
-            setOnClickListener { cycleSector(1) }
-        }
-        val btnHide = Button(this).apply {
-            text = "Hide"
-            textSize = 11f
-            setOnClickListener { togglePanel(forceCollapse = true) }
-        }
-        headerRow.addView(sectorLabel)
-        headerRow.addView(btnPrev)
-        headerRow.addView(btnNext)
-        headerRow.addView(btnHide)
-
-        graderOutput = TextView(this).apply {
+        coachOutput = TextView(this).apply {
             setTextColor(Color.WHITE)
             textSize = 13f
-            setPadding(0, 12, 0, 12)
-            text = "Alien coach ready.\nAlien coach: ${AlienTechCoach.lessonForIndex(moduleIndex)}"
+            setPadding(0, 0, 0, 12)
+            text = "Free offline Alien Coach ready. Tap SCAN to arm or CLIP for moves."
         }
 
-        val actionRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-
-        val btnScan = Button(this).apply {
-            text = "SCAN"
-            textSize = 11f
-            setOnClickListener { triggerScan(allowConsent = true) }
-        }
-
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val btnScan = Button(this).apply { text = "SCAN"; textSize = 11f; setOnClickListener { triggerScan(true) } }
         btnAuto = Button(this).apply {
-            text = "AUTO: OFF"
-            textSize = 11f
+            text = "AUTO: OFF"; textSize = 11f
             setOnClickListener {
-                autoScanEnabled = !autoScanEnabled
-                text = if (autoScanEnabled) "AUTO: ON" else "AUTO: OFF"
-                mainHandler.removeCallbacks(autoScanRunnable)
-                if (autoScanEnabled) mainHandler.post(autoScanRunnable)
+                autoEnabled = !autoEnabled
+                text = if (autoEnabled) "AUTO: ON" else "AUTO: OFF"
+                mainHandler.removeCallbacks(autoRunnable)
+                if (autoEnabled) mainHandler.post(autoRunnable)
             }
         }
-
         btnVoice = Button(this).apply {
-            text = "VOICE: ON"
-            textSize = 11f
+            text = "VOICE: ON"; textSize = 11f
             setOnClickListener {
                 voiceEnabled = !voiceEnabled
                 text = if (voiceEnabled) "VOICE: ON" else "VOICE: OFF"
                 if (!voiceEnabled) tts?.stop()
             }
         }
-
-        val btnClip = Button(this).apply {
-            text = "CLIP"
-            textSize = 11f
-            setOnClickListener { coachFromClipboard(silentIfUnchanged = false) }
-        }
-
+        val btnClip = Button(this).apply { text = "CLIP"; textSize = 11f; setOnClickListener { coachFromClipboard(false) } }
         val btnStop = Button(this).apply {
-            text = "Stop"
-            textSize = 11f
+            text = "STOP"; textSize = 11f
             setOnClickListener {
-                autoScanEnabled = false
+                autoEnabled = false
                 captureArmed = false
-                mainHandler.removeCallbacks(autoScanRunnable)
+                mainHandler.removeCallbacks(autoRunnable)
                 stopService(Intent(this@AlienOverlayService, ScreenCaptureService::class.java))
                 stopSelf()
             }
         }
+        row.addView(btnScan); row.addView(btnAuto); row.addView(btnVoice); row.addView(btnClip); row.addView(btnStop)
 
-        actionRow.addView(btnScan)
-        actionRow.addView(btnAuto)
-        actionRow.addView(btnVoice)
-        actionRow.addView(btnClip)
-        actionRow.addView(btnStop)
-
-        panelView.addView(headerRow)
-        panelView.addView(graderOutput)
-        panelView.addView(actionRow)
+        panelView.addView(coachOutput)
+        panelView.addView(row)
 
         val panelParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -296,11 +217,8 @@ class AlienOverlayService : Service() {
             overlayType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.BOTTOM
-        }
+        ).apply { gravity = Gravity.BOTTOM }
 
-        updateSectorLabel()
         windowManager.addView(bubbleView, bubbleParams)
         windowManager.addView(panelView, panelParams)
     }
@@ -308,65 +226,55 @@ class AlienOverlayService : Service() {
     private fun coachFromClipboard(silentIfUnchanged: Boolean) {
         val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
         val raw = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
-        val msg = AlienTechCoach.coachFromScreenText(raw, moduleIndex)
-        graderOutput.text = msg
+        if (silentIfUnchanged && raw.isBlank()) return
+        val msg = AlienTechCoach.coachFromScreenText(raw, 0)
         val key = "CLIP_${AlienTechCoach.fingerprintMoves(raw)}"
-        if (voiceEnabled && ttsReady && key != lastSpokenKey && (!silentIfUnchanged || raw.isNotBlank())) {
+        coachOutput.text = msg
+        if (voiceEnabled && ttsReady && (!silentIfUnchanged || key != lastSpokenKey)) {
             lastSpokenKey = key
             val spoken = msg.substringAfter("Alien coach:", msg).trim()
             tts?.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "alien_clip_utterance")
         }
     }
 
-    private fun cycleSector(delta: Int) {
-        val total = 5
-        moduleIndex = (moduleIndex + delta + total) % total
-        OverlayPrefs.saveModule(this, moduleIndex)
-        updateSectorLabel()
-        val tip = AlienTechCoach.lessonForIndex(moduleIndex)
-        graderOutput.text = "Alien coach: $tip"
-        if (voiceEnabled && ttsReady) {
-            tts?.speak(tip, TextToSpeech.QUEUE_FLUSH, null, "alien_sector_tip")
-        }
-    }
-
-    private fun updateSectorLabel() {
-        sectorLabel.text = "SECTOR ${moduleIndex + 1}/5"
-    }
-
-    private fun togglePanel(forceCollapse: Boolean = false) {
-        expanded = if (forceCollapse) false else !expanded
+    private fun togglePanel() {
+        expanded = !expanded
         panelView.visibility = if (expanded) View.VISIBLE else View.GONE
     }
 
-    private fun triggerScan(allowConsent: Boolean = true) {
-        graderOutput.text = if (allowConsent) "Arming / reading screen..." else "AUTO scanning..."
+    private fun triggerScan(allowConsent: Boolean) {
+        val restore = expanded
+        if (allowConsent && restore) {
+            panelView.visibility = View.GONE
+            mainHandler.postDelayed({ if (expanded) panelView.visibility = View.VISIBLE }, 550L)
+        }
+        coachOutput.text = if (allowConsent) "Arming board scan..." else "Scanning board..."
         val intent = Intent(this, ScreenCaptureService::class.java).apply {
             action = ScreenCaptureService.ACTION_CAPTURE_NOW
-            putExtra(ScreenCaptureService.EXTRA_MODULE_IDX, moduleIndex)
+            putExtra(ScreenCaptureService.EXTRA_MODULE_IDX, 0)
             putExtra(ScreenCaptureService.EXTRA_ALLOW_CONSENT, allowConsent)
         }
         startForegroundService(intent)
     }
 
     private fun notification(): Notification {
-        val channelId = "alien_overlay_channel"
+        val id = "alien_overlay_channel"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(channelId, "Alien Coach HUD", NotificationManager.IMPORTANCE_LOW)
+            val ch = NotificationChannel(id, "Alien Coach HUD", NotificationManager.IMPORTANCE_LOW)
             getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
         }
-        return NotificationCompat.Builder(this, channelId)
+        return NotificationCompat.Builder(this, id)
             .setContentTitle("Alien Coach Active")
-            .setContentText("Tap 👽 to scan and coach")
+            .setContentText("Free offline coaching HUD")
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setOngoing(true)
             .build()
     }
 
     override fun onDestroy() {
-        autoScanEnabled = false
+        autoEnabled = false
         captureArmed = false
-        mainHandler.removeCallbacks(autoScanRunnable)
+        mainHandler.removeCallbacks(autoRunnable)
         if (receiverRegistered) {
             unregisterReceiver(scanReceiver)
             receiverRegistered = false
