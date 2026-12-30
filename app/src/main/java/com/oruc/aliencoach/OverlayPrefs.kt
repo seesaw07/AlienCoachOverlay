@@ -2,18 +2,35 @@ package com.oruc.aliencoach
 
 import android.content.Context
 
-class OverlayPrefs(context: Context) {
-    private val prefs = context.getSharedPreferences("alien_coach_prefs", Context.MODE_PRIVATE)
+object OverlayPrefs {
 
-    var bubbleX: Int
-        get() = prefs.getInt("bubble_x", 24)
-        set(value) = prefs.edit().putInt("bubble_x", value).apply()
+    private const val PREFS_NAME = "alien_overlay_prefs"
+    private const val KEY_X = "bubble_x"
+    private const val KEY_Y = "bubble_y"
+    private const val KEY_MODULE = "module_index"
 
-    var bubbleY: Int
-        get() = prefs.getInt("bubble_y", 260)
-        set(value) = prefs.edit().putInt("bubble_y", value).apply()
+    fun loadPos(context: Context): Pair<Int, Int> {
+        val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return sp.getInt(KEY_X, 24) to sp.getInt(KEY_Y, 240)
+    }
 
-    var lastModuleIndex: Int
-        get() = prefs.getInt("last_module", 0)
-        set(value) = prefs.edit().putInt("last_module", value).apply()
+    fun savePos(context: Context, x: Int, y: Int) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_X, x)
+            .putInt(KEY_Y, y)
+            .apply()
+    }
+
+    fun loadModule(context: Context): Int {
+        val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return sp.getInt(KEY_MODULE, 0).coerceIn(0, 4)
+    }
+
+    fun saveModule(context: Context, moduleIndex: Int) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_MODULE, moduleIndex.coerceIn(0, 4))
+            .apply()
+    }
 }
