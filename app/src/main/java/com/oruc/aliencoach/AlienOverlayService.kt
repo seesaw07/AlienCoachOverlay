@@ -6,6 +6,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.BroadcastReceiver
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -59,10 +60,13 @@ class AlienOverlayService : Service() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val msg = intent?.getStringExtra(ScreenCaptureService.EXTRA_STATUS) ?: return
             val key = intent.getStringExtra(ScreenCaptureService.EXTRA_MOVE_KEY) ?: msg
+            val silent = intent?.getBooleanExtra(ScreenCaptureService.EXTRA_SILENT, false) ?: false
             mainHandler.post {
                 graderOutput.text = msg
-                val isPrompt = msg.startsWith("Grant screen capture") || msg.startsWith("No fresh frame")
-                if (voiceEnabled && ttsReady && !isPrompt && key != lastSpokenKey) {
+                if (key == "CONSENT_PROMPT" || key == "DIALOG_FRAME") {
+                    pauseAutoForConsent()
+                }
+                if (voiceEnabled && ttsReady && !silent && key != lastSpokenKey) {
                     lastSpokenKey = key
                     val spoken = msg.substringAfter("Alien coach:", msg).trim()
                     tts?.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "alien_coach_utterance")
@@ -81,6 +85,13 @@ class AlienOverlayService : Service() {
         initTts()
         registerScanReceiver()
         buildOverlayUi()
+    }
+
+    private fun pauseAutoForConsent() {
+        if (!autoScanEnabled) return
+        autoScanEnabled = false
+        mainHandler.removeCallbacks(autoScanRunnable)
+        if (::btnAuto.isInitialized) btnAuto.text = "AUTO: OFF"
     }
 
     private fun initTts() {
@@ -250,6 +261,12 @@ class AlienOverlayService : Service() {
             }
         }
 
+        val btnClip = Button(this).apply {
+            text = "CLIP"
+            textSize = 11f
+            setOnClickListener { coachFromClipboard() }
+        }
+
         val btnStop = Button(this).apply {
             text = "Stop"
             textSize = 11f
@@ -262,6 +279,7 @@ class AlienOverlayService : Service() {
         actionRow.addView(btnScan)
         actionRow.addView(btnAuto)
         actionRow.addView(btnVoice)
+        actionRow.addView(btnClip)
         actionRow.addView(btnStop)
 
         panelView.addView(headerRow)
@@ -281,6 +299,19 @@ class AlienOverlayService : Service() {
         updateSectorLabel()
         windowManager.addView(bubbleView, bubbleParams)
         windowManager.addView(panelView, panelParams)
+    }
+
+    private fun coachFromClipboard() {
+        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        val raw = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        val msg = AlienTechCoach.coachFromScreenText(raw, moduleIndex)
+        graderOutput.text = msg
+        val key = "CLIP_${AlienTechCoach.fingerprintMoves(raw)}"
+        if (voiceEnabled && ttsReady && key != lastSpokenKey) {
+            lastSpokenKey = key
+            val spoken = msg.substringAfter("Alien coach:", msg).trim()
+            tts?.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "alien_clip_utterance")
+        }
     }
 
     private fun cycleSector(delta: Int) {
