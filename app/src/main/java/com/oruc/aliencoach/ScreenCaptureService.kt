@@ -71,13 +71,7 @@ class ScreenCaptureService : Service() {
                     intent.getParcelableExtra(EXTRA_DATA)
                 }
                 if (code != -1 && data != null) {
-                    val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                    tearDownProjection()
-                    val mp = mgr.getMediaProjection(code, data)
-                    projection = mp
-                    mp?.registerCallback(projectionCallback, workerHandler)
-                    setupReader()
-                    workerHandler.postDelayed({ captureFrame(moduleIdx, allowConsent = false) }, 600L)
+                    workerHandler.post { armProjection(code, data, moduleIdx) }
                 }
             }
             ACTION_CAPTURE_NOW -> captureFrame(
@@ -86,6 +80,33 @@ class ScreenCaptureService : Service() {
             )
         }
         return START_STICKY
+    }
+
+    private fun clearStaleScan() {
+        runCatching { File(cacheDir, "last_board_scan.png").delete() }
+    }
+
+    private fun armProjection(code: Int, data: Intent, moduleIdx: Int) {
+        val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        tearDownProjection()
+        clearStaleScan()
+        val mp = mgr.getMediaProjection(code, data)
+        projection = mp
+        if (mp == null) {
+            broadcastStatus("MediaProjection null — ROM rejected token.", "MP_NULL", armed = false, silent = true)
+            return
+        }
+        mp.registerCallback(projectionCallback, workerHandler)
+        setupReader()
+        broadcastStatus("Capture ARMED — reading Chess.com board.", "MP_ARMED", armed = true, silent = true)
+        workerHandler.postDelayed({ captureFrame(moduleIdx, allowConsent = false) }, 650L)
+    }
+
+    private fun cropBoardAndStrip(raw: Bitmap, w: Int, h: Int): Bitmap {
+        val cropH = (h * 0.72f).toInt().coerceIn(1, h)
+        val cropped = Bitmap.createBitmap(raw, 0, 0, w, cropH)
+        raw.recycle()
+        return cropped
     }
 
     private fun setupReader() {
@@ -162,8 +183,9 @@ class ScreenCaptureService : Service() {
                 val h = img.height
                 val raw = Bitmap.createBitmap(rowStride / pixelStride, h, Bitmap.Config.ARGB_8888)
                 raw.copyPixelsFromBuffer(plane.buffer)
-                val cropped = Bitmap.createBitmap(raw, 0, 0, w, h)
+                val full = Bitmap.createBitmap(raw, 0, 0, w, h)
                 raw.recycle()
+                val cropped = cropBoardAndStrip(full, w, h)
 
                 val outFile = File(cacheDir, "last_board_scan.png")
                 FileOutputStream(outFile).use { cropped.compress(Bitmap.CompressFormat.PNG, 85, it) }
