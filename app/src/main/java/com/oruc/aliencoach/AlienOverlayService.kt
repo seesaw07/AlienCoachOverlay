@@ -6,7 +6,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.BroadcastReceiver
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -14,6 +13,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -47,38 +47,36 @@ class AlienOverlayService : Service() {
     private var receiverRegistered = false
     private var tts: TextToSpeech? = null
 
-    private val autoRunnable = object : Runnable {
+    private val liveLoop = object : Runnable {
         override fun run() {
             if (!autoEnabled) return
-            if (captureArmed) {
-                triggerScan(allowConsent = false)
-            } else {
-                coachFromClipboard(silentIfUnchanged = true)
-            }
-            mainHandler.postDelayed(this, 3500L)
+            requestCapture(allowConsent = false)
+            mainHandler.postDelayed(this, 2500L)
         }
     }
 
-    private val scanReceiver = object : BroadcastReceiver() {
+    private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            val msg = intent?.getStringExtra(ScreenCaptureService.EXTRA_STATUS) ?: return
-            val key = intent.getStringExtra(ScreenCaptureService.EXTRA_MOVE_KEY) ?: msg
-            val reason = intent.getStringExtra(ScreenCaptureService.EXTRA_REASON).orEmpty()
+            val status = intent?.getStringExtra(ScreenCaptureService.EXTRA_STATUS) ?: return
+            val key = intent.getStringExtra(ScreenCaptureService.EXTRA_MOVE_KEY) ?: status
             val armed = intent.getBooleanExtra(ScreenCaptureService.EXTRA_ARMED, captureArmed)
-            val silent = intent.getBooleanExtra(ScreenCaptureService.EXTRA_SILENT, false)
+            val speak = intent.getStringExtra(ScreenCaptureService.EXTRA_SPEAK).orEmpty()
             mainHandler.post {
                 captureArmed = armed
-                val armTag = if (armed) "ARMED" else "UNARMED"
-                val reasonTag = if (reason.isNotBlank() && reason != "OK") "[$reason] " else ""
-                val fallbackHint = if (!armed && autoEnabled) " | AUTO using CLIP" else ""
-                coachOutput.text = "[$armTag] $reasonTag$msg$fallbackHint"
-                if (voiceEnabled && ttsReady && !silent && key != lastSpokenKey) {
-                    lastSpokenKey = key
-                    val spoken = msg.substringAfter("Alien coach:", msg).trim()
-                    tts?.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "alien_coach_utterance")
-                }
+                val tag = if (armed) "ARMED" else "UNARMED"
+                coachOutput.text = "[$tag] $status"
+                speakDeduplicated(key, speak)
             }
         }
+    }
+
+    private fun speakDeduplicated(key: String, speak: String) {
+        if (!voiceEnabled || !ttsReady || speak.isBlank() || key == lastSpokenKey) return
+        lastSpokenKey = key
+        val params = Bundle().apply {
+            putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "alien_hinglish_tts")
+        }
+        tts?.speak(speak, TextToSpeech.QUEUE_FLUSH, params, "alien_hinglish_tts")
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -87,37 +85,41 @@ class AlienOverlayService : Service() {
         super.onCreate()
         startForeground(1, notification())
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        initTts()
-        registerScanReceiver()
-        buildUi()
-    }
-
-    private fun initTts() {
         tts = TextToSpeech(this) { status ->
             ttsReady = status == TextToSpeech.SUCCESS
             if (ttsReady) {
-                tts?.language = Locale.US
-                tts?.setPitch(1.1f)
-                tts?.setSpeechRate(1.04f)
+                val hi = Locale.forLanguageTag("hi-IN")
+                val res = tts?.setLanguage(hi)
+                if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    val enIn = Locale.forLanguageTag("en-IN")
+                    val enRes = tts?.setLanguage(enIn)
+                    if (enRes == TextToSpeech.LANG_MISSING_DATA || enRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        tts?.language = Locale.US
+                    }
+                }
+                tts?.setPitch(1.08f)
+                tts?.setSpeechRate(1.12f)
             }
         }
+        registerReceiverCompat()
+        buildUi()
     }
 
-    private fun registerScanReceiver() {
+    private fun registerReceiverCompat() {
         if (receiverRegistered) return
         val filter = IntentFilter(ScreenCaptureService.ACTION_SCAN_RESULT)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(scanReceiver, filter, RECEIVER_NOT_EXPORTED)
+            registerReceiver(receiver, filter, RECEIVER_NOT_EXPORTED)
         } else {
             @Suppress("DEPRECATION")
-            registerReceiver(scanReceiver, filter)
+            registerReceiver(receiver, filter)
         }
         receiverRegistered = true
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun buildUi() {
-        val overlayType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        val type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         val pos = OverlayPrefs.loadPos(this)
 
         bubbleView = TextView(this).apply {
@@ -135,7 +137,7 @@ class AlienOverlayService : Service() {
         val bubbleParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            overlayType,
+            type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
@@ -159,7 +161,12 @@ class AlienOverlayService : Service() {
                     windowManager.updateViewLayout(bubbleView, bubbleParams); true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!moved) togglePanel() else OverlayPrefs.savePos(this, bubbleParams.x, bubbleParams.y)
+                    if (!moved) {
+                        expanded = !expanded
+                        panelView.visibility = if (expanded) View.VISIBLE else View.GONE
+                    } else {
+                        OverlayPrefs.savePos(this, bubbleParams.x, bubbleParams.y)
+                    }
                     true
                 }
                 else -> false
@@ -177,18 +184,18 @@ class AlienOverlayService : Service() {
             setTextColor(Color.WHITE)
             textSize = 13f
             setPadding(0, 0, 0, 12)
-            text = "[UNARMED] Free offline Alien Coach ready. Tap SCAN to arm or CLIP for moves."
+            text = "[UNARMED] SCAN daba bhai, alien coach live hone wala hai."
         }
 
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val btnScan = Button(this).apply { text = "SCAN"; textSize = 11f; setOnClickListener { triggerScan(true) } }
+        val btnScan = Button(this).apply { text = "SCAN"; textSize = 11f; setOnClickListener { requestCapture(true) } }
         btnAuto = Button(this).apply {
             text = "AUTO: OFF"; textSize = 11f
             setOnClickListener {
                 autoEnabled = !autoEnabled
                 text = if (autoEnabled) "AUTO: ON" else "AUTO: OFF"
-                mainHandler.removeCallbacks(autoRunnable)
-                if (autoEnabled) mainHandler.post(autoRunnable)
+                mainHandler.removeCallbacks(liveLoop)
+                if (autoEnabled) mainHandler.post(liveLoop)
             }
         }
         btnVoice = Button(this).apply {
@@ -199,18 +206,19 @@ class AlienOverlayService : Service() {
                 if (!voiceEnabled) tts?.stop()
             }
         }
-        val btnClip = Button(this).apply { text = "CLIP"; textSize = 11f; setOnClickListener { coachFromClipboard(false) } }
         val btnStop = Button(this).apply {
             text = "STOP"; textSize = 11f
             setOnClickListener {
                 autoEnabled = false
                 captureArmed = false
-                mainHandler.removeCallbacks(autoRunnable)
+                lastSpokenKey = ""
+                mainHandler.removeCallbacks(liveLoop)
+                tts?.stop()
                 stopService(Intent(this@AlienOverlayService, ScreenCaptureService::class.java))
                 stopSelf()
             }
         }
-        row.addView(btnScan); row.addView(btnAuto); row.addView(btnVoice); row.addView(btnClip); row.addView(btnStop)
+        row.addView(btnScan); row.addView(btnAuto); row.addView(btnVoice); row.addView(btnStop)
 
         panelView.addView(coachOutput)
         panelView.addView(row)
@@ -218,7 +226,7 @@ class AlienOverlayService : Service() {
         val panelParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            overlayType,
+            type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.BOTTOM }
@@ -227,51 +235,28 @@ class AlienOverlayService : Service() {
         windowManager.addView(panelView, panelParams)
     }
 
-    private fun coachFromClipboard(silentIfUnchanged: Boolean) {
-        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-        val raw = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
-        if (silentIfUnchanged && raw.isBlank()) return
-        val msg = AlienTechCoach.coachFromScreenText(raw, 0)
-        val key = "CLIP_${AlienTechCoach.fingerprintMoves(raw)}"
-        val armTag = if (captureArmed) "ARMED" else "UNARMED"
-        coachOutput.text = "[$armTag] $msg"
-        if (voiceEnabled && ttsReady && (!silentIfUnchanged || key != lastSpokenKey)) {
-            lastSpokenKey = key
-            val spoken = msg.substringAfter("Alien coach:", msg).trim()
-            tts?.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "alien_clip_utterance")
-        }
-    }
-
-    private fun togglePanel() {
-        expanded = !expanded
-        panelView.visibility = if (expanded) View.VISIBLE else View.GONE
-    }
-
-    private fun triggerScan(allowConsent: Boolean) {
-        val restore = expanded
-        if (allowConsent && restore) {
+    private fun requestCapture(allowConsent: Boolean) {
+        if (allowConsent && expanded) {
             panelView.visibility = View.GONE
             mainHandler.postDelayed({ if (expanded) panelView.visibility = View.VISIBLE }, 550L)
         }
-        val armTag = if (captureArmed) "ARMED" else "UNARMED"
-        coachOutput.text = if (allowConsent) "[$armTag] Arming board scan..." else "[$armTag] Scanning board..."
-        val intent = Intent(this, ScreenCaptureService::class.java).apply {
-            action = ScreenCaptureService.ACTION_CAPTURE_NOW
-            putExtra(ScreenCaptureService.EXTRA_MODULE_IDX, 0)
-            putExtra(ScreenCaptureService.EXTRA_ALLOW_CONSENT, allowConsent)
-        }
-        startForegroundService(intent)
+        startForegroundService(
+            Intent(this, ScreenCaptureService::class.java).apply {
+                action = ScreenCaptureService.ACTION_CAPTURE_NOW
+                putExtra(ScreenCaptureService.EXTRA_ALLOW_CONSENT, allowConsent)
+            }
+        )
     }
 
     private fun notification(): Notification {
-        val id = "alien_overlay_channel"
+        val id = "alien_vision_overlay"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(id, "Alien Coach HUD", NotificationManager.IMPORTANCE_LOW)
-            getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
+            getSystemService(NotificationManager::class.java)
+                .createNotificationChannel(NotificationChannel(id, "Alien Vision HUD", NotificationManager.IMPORTANCE_LOW))
         }
         return NotificationCompat.Builder(this, id)
-            .setContentTitle("Alien Coach Active")
-            .setContentText("Free offline coaching HUD")
+            .setContentTitle("Alien Coach Hinglish")
+            .setContentText("Live roast & board radar active")
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setOngoing(true)
             .build()
@@ -280,9 +265,10 @@ class AlienOverlayService : Service() {
     override fun onDestroy() {
         autoEnabled = false
         captureArmed = false
-        mainHandler.removeCallbacks(autoRunnable)
+        lastSpokenKey = ""
+        mainHandler.removeCallbacks(liveLoop)
         if (receiverRegistered) {
-            unregisterReceiver(scanReceiver)
+            runCatching { unregisterReceiver(receiver) }
             receiverRegistered = false
         }
         tts?.stop()
