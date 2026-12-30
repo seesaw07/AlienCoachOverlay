@@ -23,17 +23,21 @@ jobs:
         with:
           accept-android-sdk-licenses: true
 
-      - name: Ensure Gradle wrapper & build APK
+      - name: Install Android SDK 34 packages
         run: |
           set -e
-          echo "ANDROID_HOME=${ANDROID_HOME:-}"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "sdk.dir=$SDK_ROOT" > local.properties
+          yes | sdkmanager --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+          sdkmanager --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Build Debug APK
+        run: |
+          set -e
           if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
-            if ! command -v gradle >/dev/null 2>&1; then
-              curl -fsSL https://services.gradle.org/distributions/gradle-8.7-bin.zip -o /tmp/gradle.zip
-              unzip -q /tmp/gradle.zip -d /tmp/gradle
-              export PATH="/tmp/gradle/gradle-8.7/bin:$PATH"
-            fi
-            gradle wrapper --gradle-version 8.7 --distribution-type bin --no-daemon
+            curl -fsSL https://services.gradle.org/distributions/gradle-8.7-bin.zip -o /tmp/gradle.zip
+            unzip -q /tmp/gradle.zip -d /tmp/gradle
+            /tmp/gradle/gradle-8.7/bin/gradle wrapper --gradle-version 8.7 --distribution-type bin --no-daemon
           fi
           chmod +x ./gradlew
           ./gradlew assembleDebug --stacktrace --no-daemon
