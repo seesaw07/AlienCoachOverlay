@@ -24,7 +24,10 @@
 
         <activity
             android:name=".CaptureConsentActivity"
+            android:excludeFromRecents="true"
             android:exported="false"
+            android:launchMode="singleTask"
+            android:noHistory="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <service
