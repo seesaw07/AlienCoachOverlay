@@ -54,10 +54,11 @@ class MainActivity : AppCompatActivity() {
             }
             val serviceIntent = Intent(this, AlienOverlayService::class.java)
             ContextCompat.startForegroundService(this, serviceIntent)
-            statusText.text = "Alien Coach v2 active. Open Chess.com or Lichess."
+            statusText.text = "Alien Coach v7 active. Open Chess.com or Lichess."
         }
 
         findViewById<Button>(R.id.btnStop).setOnClickListener {
+            stopService(Intent(this, ScreenCaptureService::class.java))
             stopService(Intent(this, AlienOverlayService::class.java))
             statusText.text = "Alien Coach stopped."
         }
