@@ -21,22 +21,22 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
-          api-level: 34
+          accept-android-sdk-licenses: true
 
-      - name: Check environment & build APK
+      - name: Ensure Gradle wrapper & build APK
         run: |
           set -e
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          ls -la "$ANDROID_HOME/platforms" || true
-          if command -v gradle >/dev/null 2>&1; then
-            gradle --version
+          echo "ANDROID_HOME=${ANDROID_HOME:-}"
+          if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+            if ! command -v gradle >/dev/null 2>&1; then
+              curl -fsSL https://services.gradle.org/distributions/gradle-8.7-bin.zip -o /tmp/gradle.zip
+              unzip -q /tmp/gradle.zip -d /tmp/gradle
+              export PATH="/tmp/gradle/gradle-8.7/bin:$PATH"
+            fi
             gradle wrapper --gradle-version 8.7 --distribution-type bin --no-daemon
-            chmod +x ./gradlew
-            ./gradlew assembleDebug --stacktrace --no-daemon
-          else
-            echo "gradle CLI not found on runner"
-            exit 1
           fi
+          chmod +x ./gradlew
+          ./gradlew assembleDebug --stacktrace --no-daemon
 
       - name: Upload APK artifact
         if: success()
