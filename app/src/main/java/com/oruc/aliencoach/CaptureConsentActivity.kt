@@ -7,31 +7,56 @@ import android.os.Bundle
 
 class CaptureConsentActivity : Activity() {
 
+    private var moduleIdx = 0
+    private var launched = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val moduleIdx = intent?.getIntExtra(ScreenCaptureService.EXTRA_MODULE_IDX, 0) ?: 0
-        val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        @Suppress("DEPRECATION")
-        startActivityForResult(mgr.createScreenCaptureIntent(), REQ_CAPTURE + moduleIdx)
+        moduleIdx = intent?.getIntExtra(ScreenCaptureService.EXTRA_MODULE_IDX, 0) ?: 0
+        if (savedInstanceState != null) {
+            launched = savedInstanceState.getBoolean(KEY_LAUNCHED, false)
+        }
+        if (!launched) {
+            launched = true
+            val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            @Suppress("DEPRECATION")
+            startActivityForResult(mgr.createScreenCaptureIntent(), REQ_CAPTURE)
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_LAUNCHED, launched)
     }
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode >= REQ_CAPTURE && requestCode < REQ_CAPTURE + 32 && resultCode == RESULT_OK && data != null) {
-            val moduleIdx = requestCode - REQ_CAPTURE
-            val svc = Intent(this, ScreenCaptureService::class.java).apply {
-                action = ScreenCaptureService.ACTION_INIT_PROJECTION
-                putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode)
-                putExtra(ScreenCaptureService.EXTRA_DATA, data)
-                putExtra(ScreenCaptureService.EXTRA_MODULE_IDX, moduleIdx)
+        if (requestCode == REQ_CAPTURE) {
+            ScreenCaptureService.setConsentInFlight(false)
+            if (resultCode == RESULT_OK && data != null) {
+                val svc = Intent(this, ScreenCaptureService::class.java).apply {
+                    action = ScreenCaptureService.ACTION_INIT_PROJECTION
+                    putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode)
+                    putExtra(ScreenCaptureService.EXTRA_DATA, data)
+                    putExtra(ScreenCaptureService.EXTRA_MODULE_IDX, moduleIdx)
+                }
+                startForegroundService(svc)
+            } else {
+                val cancelIntent = Intent(ScreenCaptureService.ACTION_SCAN_RESULT).apply {
+                    setPackage(packageName)
+                    putExtra(ScreenCaptureService.EXTRA_STATUS, "Capture canceled. Tap SCAN to re-arm.")
+                    putExtra(ScreenCaptureService.EXTRA_MOVE_KEY, "CONSENT_CANCELED")
+                    putExtra(ScreenCaptureService.EXTRA_SILENT, true)
+                }
+                sendBroadcast(cancelIntent)
             }
-            startForegroundService(svc)
         }
         finish()
     }
 
     companion object {
         const val REQ_CAPTURE = 707
+        private const val KEY_LAUNCHED = "launched"
     }
 }
