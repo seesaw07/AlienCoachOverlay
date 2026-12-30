@@ -128,7 +128,7 @@ class ScreenCaptureService : Service() {
         if (projection == null || reader == null) {
             if (!allowConsent) {
                 broadcastStatus(
-                    "Capture un-armed — tap SCAN once to arm (AUTO keeps running).",
+                    "Capture un-armed — tap SCAN once to arm (AUTO stays ON with CLIP).",
                     "UNARMED",
                     armed = false,
                     silent = true
@@ -196,12 +196,12 @@ class ScreenCaptureService : Service() {
                     return@addOnSuccessListener
                 }
                 val msg = AlienTechCoach.coachFromScreenText(raw, moduleIdx)
-                val key = AlienTechCoach.fingerprintMoves(raw).ifEmpty { "EMPTY_${raw.hashCode()}" }
+                val key = AlienTechCoach.fingerprintMoves(raw)
                 broadcastStatus(msg, key, armed = true, silent = false)
             }
             .addOnFailureListener { err ->
-                val fallback = AlienTechCoach.lessonForIndex(moduleIdx)
-                broadcastStatus("OCR error: ${err.message ?: "failed"}\nAlien coach: $fallback", "ERR_$moduleIdx", armed = true, silent = true)
+                val fallback = AlienMagnusEngine.analyzeMoves(emptyList(), moduleIdx).spokenLine
+                broadcastStatus("OCR fallback: ${err.message ?: "offline"} — $fallback", "ERR_$moduleIdx", armed = true, silent = true)
             }
             .addOnCompleteListener {
                 bmp.recycle()
@@ -228,7 +228,7 @@ class ScreenCaptureService : Service() {
         }
         return NotificationCompat.Builder(this, id)
             .setContentTitle("Alien Coach Ready")
-            .setContentText("Session stays armed across scans")
+            .setContentText("Offline local session stays armed across scans")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setOngoing(true)
             .build()
