@@ -1,10 +1,14 @@
 package com.oruc.aliencoach
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -12,287 +16,328 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.speech.tts.TextToSpeech
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
+import java.util.Locale
 
 class AlienOverlayService : Service() {
 
     private lateinit var windowManager: WindowManager
-    private lateinit var prefs: OverlayPrefs
-    private lateinit var rootContainer: LinearLayout
     private lateinit var bubbleView: TextView
     private lateinit var panelView: LinearLayout
-    private lateinit var sectorTitle: TextView
-    private lateinit var checklistBody: TextView
-    private lateinit var alienRuleBody: TextView
     private lateinit var graderOutput: TextView
-    private lateinit var moveInput: EditText
-    private lateinit var fenInput: EditText
+    private lateinit var sectorLabel: TextView
+    private lateinit var btnAuto: Button
+    private lateinit var btnVoice: Button
 
-    private lateinit var params: WindowManager.LayoutParams
     private val mainHandler = Handler(Looper.getMainLooper())
     private var moduleIndex = 0
-    private var isExpanded = false
-    private var isAttached = false
+    private var expanded = false
+    private var autoScanEnabled = false
+    private var voiceEnabled = true
+    private var ttsReady = false
+    private var lastSpokenKey = ""
+    private var receiverRegistered = false
+    private var tts: TextToSpeech? = null
+
+    private val autoScanRunnable = object : Runnable {
+        override fun run() {
+            if (!autoScanEnabled) return
+            triggerScan()
+            mainHandler.postDelayed(this, 3000L)
+        }
+    }
+
+    private val scanReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val msg = intent?.getStringExtra(ScreenCaptureService.EXTRA_STATUS) ?: return
+            val key = intent.getStringExtra(ScreenCaptureService.EXTRA_MOVE_KEY) ?: msg
+            mainHandler.post {
+                graderOutput.text = msg
+                val isPrompt = msg.startsWith("Grant screen capture") || msg.startsWith("No fresh frame")
+                if (voiceEnabled && ttsReady && !isPrompt && key != lastSpokenKey) {
+                    lastSpokenKey = key
+                    val spoken = msg.substringAfter("Alien coach:", msg).trim()
+                    tts?.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "alien_coach_utterance")
+                }
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
-        prefs = OverlayPrefs(this)
-        moduleIndex = prefs.lastModuleIndex.coerceIn(0, AlienCurriculum.modules.lastIndex)
-        startForeground(1, buildNotification())
+        startForeground(1, notification())
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        moduleIndex = OverlayPrefs.loadModule(this)
+        initTts()
+        registerScanReceiver()
         buildOverlayUi()
     }
 
-    private fun buildNotification(): Notification {
-        val channelId = "alien_coach_channel"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                channelId,
-                "Alien Coach Overlay",
-                NotificationManager.IMPORTANCE_LOW
-            )
-            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+    private fun initTts() {
+        tts = TextToSpeech(this) { status ->
+            ttsReady = status == TextToSpeech.SUCCESS
+            if (ttsReady) {
+                tts?.language = Locale.US
+                tts?.setPitch(1.15f)
+                tts?.setSpeechRate(1.03f)
+            }
         }
-        return NotificationCompat.Builder(this, channelId)
-            .setContentTitle("Alien Coach v2 Active")
-            .setContentText("Floating HUD ready over Chess.com / Lichess")
-            .setSmallIcon(android.R.drawable.ic_menu_compass)
-            .setOngoing(true)
-            .build()
     }
 
-    private fun buildOverlayUi() {
-        params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = prefs.bubbleX
-            y = prefs.bubbleY
+    private fun registerScanReceiver() {
+        if (receiverRegistered) return
+        val filter = IntentFilter(ScreenCaptureService.ACTION_SCAN_RESULT)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(scanReceiver, filter, RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(scanReceiver, filter)
         }
+        receiverRegistered = true
+    }
 
-        rootContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildOverlayUi() {
+        val overlayType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        val pos = OverlayPrefs.loadPos(this)
+
+        val bubbleBg = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor("#101722"))
+            setStroke(4, Color.parseColor("#00F5A0"))
         }
 
         bubbleView = TextView(this).apply {
             text = "👽"
             textSize = 24f
             gravity = Gravity.CENTER
-            setPadding(24, 18, 24, 18)
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#E60B1020"))
-                setStroke(3, Color.parseColor("#00F5A0"))
-            }
+            background = bubbleBg
+            setPadding(24, 24, 24, 24)
         }
 
-        panelView = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            setPadding(28, 24, 28, 24)
-            background = GradientDrawable().apply {
-                cornerRadius = 24f
-                setColor(Color.parseColor("#F50B1020"))
-                setStroke(2, Color.parseColor("#00F5A0"))
-            }
+        val bubbleParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = pos.first
+            y = pos.second
         }
 
-        sectorTitle = TextView(this).apply {
-            setTextColor(Color.parseColor("#00F5A0"))
-            textSize = 15f
-            paint.isFakeBoldText = true
-        }
-
-        checklistBody = TextView(this).apply {
-            setTextColor(Color.parseColor("#E8EEF8"))
-            textSize = 13f
-            setPadding(0, 10, 0, 8)
-        }
-
-        alienRuleBody = TextView(this).apply {
-            setTextColor(Color.parseColor("#9DB2CE"))
-            textSize = 12f
-            setPadding(0, 0, 0, 10)
-        }
-
-        moveInput = EditText(this).apply {
-            hint = "Move SAN (e.g. Nf6, g6)"
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#7D91AD"))
-            textSize = 12f
-        }
-
-        fenInput = EditText(this).apply {
-            hint = "Optional FEN for scan"
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#7D91AD"))
-            textSize = 11f
-        }
-
-        graderOutput = TextView(this).apply {
-            text = "Grader ready: enter a move or FEN."
-            setTextColor(Color.parseColor("#00F5A0"))
-            textSize = 11f
-            setPadding(0, 6, 0, 8)
-        }
-
-        val actionRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val btnGrade = Button(this).apply {
-            text = "Grade"
-            textSize = 11f
-            setOnClickListener {
-                val res = AlienCoachEngine.gradeBeginnerMove(moveInput.text.toString(), fenInput.text.toString())
-                graderOutput.text = res
-            }
-        }
-        val btnCloud = Button(this).apply {
-            text = "SF Eval"
-            textSize = 11f
-            setOnClickListener {
-                val fen = fenInput.text.toString().ifBlank {
-                    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
-                }
-                graderOutput.text = "Querying Lichess cloud eval..."
-                AlienCoachEngine.fetchLichessCloudEval(fen) { msg ->
-                    mainHandler.post { graderOutput.text = msg }
-                }
-            }
-        }
-        actionRow.addView(btnGrade)
-        actionRow.addView(btnCloud)
-
-        val navRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val btnPrev = Button(this).apply {
-            text = "<"
-            textSize = 11f
-            setOnClickListener {
-                moduleIndex = if (moduleIndex - 1 < 0) AlienCurriculum.modules.lastIndex else moduleIndex - 1
-                prefs.lastModuleIndex = moduleIndex
-                renderModule()
-            }
-        }
-        val btnNext = Button(this).apply {
-            text = ">"
-            textSize = 11f
-            setOnClickListener {
-                moduleIndex = (moduleIndex + 1) % AlienCurriculum.modules.size
-                prefs.lastModuleIndex = moduleIndex
-                renderModule()
-            }
-        }
-        val btnHide = Button(this).apply {
-            text = "Hide"
-            textSize = 11f
-            setOnClickListener { setExpanded(false) }
-        }
-        navRow.addView(btnPrev)
-        navRow.addView(btnNext)
-        navRow.addView(btnHide)
-
-        panelView.addView(sectorTitle)
-        panelView.addView(checklistBody)
-        panelView.addView(alienRuleBody)
-        panelView.addView(moveInput)
-        panelView.addView(fenInput)
-        panelView.addView(actionRow)
-        panelView.addView(graderOutput)
-        panelView.addView(navRow)
-
-        rootContainer.addView(bubbleView)
-        rootContainer.addView(panelView)
-
-        attachDragAndClick(bubbleView)
-        renderModule()
-
-        windowManager.addView(rootContainer, params)
-        isAttached = true
-    }
-
-    private fun setExpanded(expanded: Boolean) {
-        isExpanded = expanded
-        panelView.visibility = if (expanded) View.VISIBLE else View.GONE
-        params.flags = if (expanded) {
-            params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
-        } else {
-            params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-        }
-        if (isAttached) {
-            windowManager.updateViewLayout(rootContainer, params)
-        }
-    }
-
-    private fun renderModule() {
-        val mod = AlienCurriculum.modules[moduleIndex]
-        sectorTitle.text = "${mod.sector} — ${mod.title}"
-        checklistBody.text = mod.checklist.joinToString("\n")
-        alienRuleBody.text = "RULE: ${mod.alienRule}"
-    }
-
-    private fun attachDragAndClick(view: View) {
-        var initialX = 0
-        var initialY = 0
-        var initialTouchX = 0f
-        var initialTouchY = 0f
+        var downX = 0
+        var downY = 0
+        var startX = 0
+        var startY = 0
         var moved = false
 
-        view.setOnTouchListener { _, event ->
+        bubbleView.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    initialX = params.x
-                    initialY = params.y
-                    initialTouchX = event.rawX
-                    initialTouchY = event.rawY
+                    downX = event.rawX.toInt()
+                    downY = event.rawY.toInt()
+                    startX = bubbleParams.x
+                    startY = bubbleParams.y
                     moved = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - initialTouchX).toInt()
-                    val dy = (event.rawY - initialTouchY).toInt()
-                    if (kotlin.math.abs(dx) > 10 || kotlin.math.abs(dy) > 10) {
-                        moved = true
-                        val metrics = resources.displayMetrics
-                        params.x = (initialX + dx).coerceIn(0, (metrics.widthPixels - 120).coerceAtLeast(0))
-                        params.y = (initialY + dy).coerceIn(0, (metrics.heightPixels - 160).coerceAtLeast(0))
-                        windowManager.updateViewLayout(rootContainer, params)
-                    }
+                    val dx = event.rawX.toInt() - downX
+                    val dy = event.rawY.toInt() - downY
+                    if (kotlin.math.abs(dx) > 10 || kotlin.math.abs(dy) > 10) moved = true
+                    bubbleParams.x = (startX + dx).coerceAtLeast(0)
+                    bubbleParams.y = (startY + dy).coerceAtLeast(0)
+                    windowManager.updateViewLayout(bubbleView, bubbleParams)
                     true
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!moved) {
-                        setExpanded(!isExpanded)
+                        togglePanel()
                     } else {
-                        prefs.bubbleX = params.x
-                        prefs.bubbleY = params.y
+                        OverlayPrefs.savePos(this, bubbleParams.x, bubbleParams.y)
                     }
                     true
                 }
                 else -> false
             }
         }
+
+        panelView = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#E6101722"))
+            setPadding(24, 20, 24, 20)
+            visibility = View.GONE
+        }
+
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        sectorLabel = TextView(this).apply {
+            setTextColor(Color.parseColor("#00F5A0"))
+            textSize = 13f
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val btnPrev = Button(this).apply {
+            text = "<"
+            textSize = 12f
+            setOnClickListener { cycleSector(-1) }
+        }
+        val btnNext = Button(this).apply {
+            text = ">"
+            textSize = 12f
+            setOnClickListener { cycleSector(1) }
+        }
+        val btnHide = Button(this).apply {
+            text = "Hide"
+            textSize = 11f
+            setOnClickListener { togglePanel(forceCollapse = true) }
+        }
+        headerRow.addView(sectorLabel)
+        headerRow.addView(btnPrev)
+        headerRow.addView(btnNext)
+        headerRow.addView(btnHide)
+
+        graderOutput = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            setPadding(0, 12, 0, 12)
+            text = "Alien coach ready.\nAlien coach: ${AlienTechCoach.lessonForIndex(moduleIndex)}"
+        }
+
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+
+        val btnScan = Button(this).apply {
+            text = "SCAN"
+            textSize = 11f
+            setOnClickListener { triggerScan() }
+        }
+
+        btnAuto = Button(this).apply {
+            text = "AUTO: OFF"
+            textSize = 11f
+            setOnClickListener {
+                autoScanEnabled = !autoScanEnabled
+                text = if (autoScanEnabled) "AUTO: ON" else "AUTO: OFF"
+                mainHandler.removeCallbacks(autoScanRunnable)
+                if (autoScanEnabled) mainHandler.post(autoScanRunnable)
+            }
+        }
+
+        btnVoice = Button(this).apply {
+            text = "VOICE: ON"
+            textSize = 11f
+            setOnClickListener {
+                voiceEnabled = !voiceEnabled
+                text = if (voiceEnabled) "VOICE: ON" else "VOICE: OFF"
+                if (!voiceEnabled) tts?.stop()
+            }
+        }
+
+        val btnStop = Button(this).apply {
+            text = "Stop"
+            textSize = 11f
+            setOnClickListener {
+                stopService(Intent(this@AlienOverlayService, ScreenCaptureService::class.java))
+                stopSelf()
+            }
+        }
+
+        actionRow.addView(btnScan)
+        actionRow.addView(btnAuto)
+        actionRow.addView(btnVoice)
+        actionRow.addView(btnStop)
+
+        panelView.addView(headerRow)
+        panelView.addView(graderOutput)
+        panelView.addView(actionRow)
+
+        val panelParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.BOTTOM
+        }
+
+        updateSectorLabel()
+        windowManager.addView(bubbleView, bubbleParams)
+        windowManager.addView(panelView, panelParams)
+    }
+
+    private fun cycleSector(delta: Int) {
+        val total = 5
+        moduleIndex = (moduleIndex + delta + total) % total
+        OverlayPrefs.saveModule(this, moduleIndex)
+        updateSectorLabel()
+        val tip = AlienTechCoach.lessonForIndex(moduleIndex)
+        graderOutput.text = "Alien coach: $tip"
+        if (voiceEnabled && ttsReady) {
+            tts?.speak(tip, TextToSpeech.QUEUE_FLUSH, null, "alien_sector_tip")
+        }
+    }
+
+    private fun updateSectorLabel() {
+        sectorLabel.text = "SECTOR ${moduleIndex + 1}/5"
+    }
+
+    private fun togglePanel(forceCollapse: Boolean = false) {
+        expanded = if (forceCollapse) false else !expanded
+        panelView.visibility = if (expanded) View.VISIBLE else View.GONE
+    }
+
+    private fun triggerScan() {
+        graderOutput.text = "Reading screen..."
+        val intent = Intent(this, ScreenCaptureService::class.java).apply {
+            action = ScreenCaptureService.ACTION_CAPTURE_NOW
+            putExtra(ScreenCaptureService.EXTRA_MODULE_IDX, moduleIndex)
+        }
+        startForegroundService(intent)
+    }
+
+    private fun notification(): Notification {
+        val channelId = "alien_overlay_channel"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val ch = NotificationChannel(channelId, "Alien Coach HUD", NotificationManager.IMPORTANCE_LOW)
+            getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
+        }
+        return NotificationCompat.Builder(this, channelId)
+            .setContentTitle("Alien Coach Active")
+            .setContentText("Tap 👽 to scan and coach")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setOngoing(true)
+            .build()
     }
 
     override fun onDestroy() {
+        autoScanEnabled = false
+        mainHandler.removeCallbacks(autoScanRunnable)
+        if (receiverRegistered) {
+            unregisterReceiver(scanReceiver)
+            receiverRegistered = false
+        }
+        tts?.stop()
+        tts?.shutdown()
+        if (::panelView.isInitialized) windowManager.removeViewImmediate(panelView)
+        if (::bubbleView.isInitialized) windowManager.removeViewImmediate(bubbleView)
         super.onDestroy()
-        if (isAttached) {
-            windowManager.removeView(rootContainer)
-            isAttached = false
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-        }
     }
 }
