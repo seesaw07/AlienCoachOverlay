@@ -17,9 +17,24 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+          cache: 'gradle'
 
-      - name: Setup Android SDK 34
-        uses: android-actions/setup-android@v3
+      - name: Setup Gradle wrapper jar if missing
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Install Android SDK 34 packages
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort | tail -n1)
+          echo "SDK_ROOT=$SDK_ROOT"
+          echo "SDKMANAGER=$SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0"
 
       - name: Fetch Stockfish 19 ARM64 as libstockfish.so
         run: |
@@ -35,13 +50,18 @@ jobs:
             chmod +x app/src/main/jniLibs/arm64-v8a/libstockfish.so
             ls -lh app/src/main/jniLibs/arm64-v8a/libstockfish.so
           else
-            echo "WARNING: Stockfish ARM64 asset URL not found; app will use built-in error fallback."
+            echo "WARNING: Stockfish ARM64 asset URL not found."
           fi
 
-      - name: Build Debug APK
+      - name: Ensure gradlew exists
         run: |
+          if [ ! -f gradlew ]; then
+            gradle wrapper --gradle-version 8.7
+          fi
           chmod +x gradlew
-          ./gradlew clean assembleDebug --stacktrace --no-daemon
+
+      - name: Build Debug APK
+        run: ./gradlew clean assembleDebug --stacktrace --no-daemon
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
